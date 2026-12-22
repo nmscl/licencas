@@ -82,6 +82,8 @@ async function poeSeccao(req, d, sec, forcar) {
   const r = await d.poe(sec, v, b, forcar); return responde(r);
 }
 
+/* ficheiro fechado com a password do GOD Mode: só sai depois de entrar e só se abre no equipamento do Nuno */
+const godCofre = c => c && c.v === 1 && /^[0-9a-f]{16}$/.test(c.id) && /^[0-9a-f]{64}$/.test(c.pub) && [c.sal, c.iv, c.c].every(x => typeof x === 'string' && x.length <= 8000 && /^[A-Za-z0-9+/=]+$/.test(x)) ? { v: 1, id: c.id, pub: c.pub, sal: c.sal, iv: c.iv, c: c.c } : null;
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -267,12 +269,13 @@ export class Diretorio extends DurableObject {
     const util = String(o.util || '').trim().toLowerCase(); if (!/^[a-z0-9][a-z0-9._@-]{2,59}$/.test(util) || !HEX64.test(o.ph)) return { erro: 'pedido' };
     const sal = acaso(16), h = await this.mistura(sal, o.ph), antes = JSON.parse(this.conf('god') || 'null');
     if (antes && o.t <= antes.t) return { erro: 'repetido' };
-    this.poe('god', JSON.stringify({ util, sal, h, t: o.t })); this.sql.exec("DELETE FROM entradas WHERE conta = 'god'"); return { ok: true };
+    const cofre = o.cofre ? godCofre(o.cofre) : null; if (o.cofre && !cofre) return { erro: 'pedido' };
+    this.poe('god', JSON.stringify({ util, sal, h, t: o.t, cofre })); this.sql.exec("DELETE FROM entradas WHERE conta = 'god'"); return { ok: true };
   }
   async godEntrar(p, ip) {
     const g = JSON.parse(this.conf('god') || 'null'), util = String(p.util || '').trim().toLowerCase(); if (!HEX64.test(p.ph)) return { erro: 'dados' };
     const e = await this.confere('god', ip, g && g.sal, g && g.util === util ? g.h : null, p.ph, 5, 30); if (e) return { erro: e };
-    return { token: await this.abre('god', TOKEN_GOD), util, dura: TOKEN_GOD };
+    return { token: await this.abre('god', TOKEN_GOD), util, dura: TOKEN_GOD, cofre: g.cofre || null };
   }
   async god(tok) { const e = await this.entrada(tok); return !!e && e.conta === 'god'; }
   regista(id, que) { const a = Date.now(), u = this.um('SELECT em FROM acessos WHERE conta = ? AND que = ? ORDER BY em DESC LIMIT 1', id, que); if (!u || a - u.em > 10 * MIN) this.sql.exec('INSERT INTO acessos (conta, em, que) VALUES (?, ?, ?)', id, a, que); }
