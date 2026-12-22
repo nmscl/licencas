@@ -1,0 +1,10 @@
+{
+  // Servidor de sessões do Gerador de Chaves. Sem segredos: a chave do servidor é criada por ele próprio.
+  "name": "licencas-sessoes",
+  "main": "servidor.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "SESSOES", "class_name": "Sessoes" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Sessoes"] }]
+}
