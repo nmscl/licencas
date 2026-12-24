@@ -1,0 +1,10 @@
+{
+  // Servidor de contas das aplicações de Nuno Lopes. Sem segredos no código: o GOD Mode define-se com um pedido assinado pelo Gerador de Chaves.
+  "name": "contas",
+  "main": "servidor.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "DIR", "class_name": "Diretorio" }, { "name": "DADOS", "class_name": "Dados" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Diretorio", "Dados"] }]
+}

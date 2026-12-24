@@ -1,0 +1,8 @@
+{
+  // Gestor de Treino 2027 pelo endereço, sem instalar. Só ficheiros; os dados ficam no servidor de contas.
+  "name": "gestor-treino",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "assets": { "directory": "./publico" }
+}
