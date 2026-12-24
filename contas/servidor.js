@@ -245,8 +245,8 @@ export class Diretorio extends DurableObject {
   }
   async ativar(tok, k, texto) {
     const c = await this.dono(tok); if (c.erro) return c; const dev = hex(await bytesConta(c.app, c.id));
-    /* uma chave desta conta, ou uma chave de outro tipo (várias sessões ou GT27) que ainda não esteja noutra conta */
-    if (k.app !== c.app || (k.dev !== dev && !k.sessoes && !k.livre) || this.um('SELECT 1 x FROM contas WHERE serie = ? AND id <> ?', k.serie, c.id)) return { erro: 'chave', motivo: 'outra-conta' };
+    /* uma chave desta conta, ou uma chave de outro tipo (várias sessões, GT27, ou do Gestor IPTV, presa ao código do computador) que ainda não esteja noutra conta */
+    if (k.app !== c.app || (k.dev !== dev && !k.sessoes && !k.livre && c.app !== 'PTV') || this.um('SELECT 1 x FROM contas WHERE serie = ? AND id <> ?', k.serie, c.id)) return { erro: 'chave', motivo: 'outra-conta' };
     if (this.eliminadas(texto).has(k.serie)) return { erro: 'chave', motivo: 'eliminada' };
     if (k.fim && k.fim < Date.now()) return { erro: 'chave', motivo: 'terminada' };
     if (c.serie && c.serie !== k.serie && (!c.fim || (k.fim && k.fim < c.fim)) && this.licenca(c, texto).modo === 'ativa') return { erro: 'chave', motivo: 'mais-curta' };
