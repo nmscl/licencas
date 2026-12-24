@@ -171,6 +171,7 @@ export class Diretorio extends DurableObject {
     x('CREATE TABLE IF NOT EXISTS entradas (h TEXT PRIMARY KEY, conta TEXT, fim INTEGER) WITHOUT ROWID');
     x('CREATE TABLE IF NOT EXISTS falhas (k TEXT PRIMARY KEY, n INTEGER, desde INTEGER) WITHOUT ROWID');
     x('CREATE TABLE IF NOT EXISTS acessos (n INTEGER PRIMARY KEY AUTOINCREMENT, conta TEXT, em INTEGER, que TEXT)');
+    if (!this.um("SELECT 1 x FROM pragma_table_info('acessos') WHERE name = 'util'")) x('ALTER TABLE acessos ADD COLUMN util TEXT');
     x('CREATE INDEX IF NOT EXISTS i_acessos ON acessos (conta, em)');
     x('CREATE TABLE IF NOT EXISTS conf (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID');
   }
@@ -234,6 +235,7 @@ export class Diretorio extends DurableObject {
     const e = await this.entrada(tok); if (!e || e.conta === 'god') return { erro: 'sessao' };
     const c = this.um('SELECT * FROM contas WHERE id = ?', e.conta); if (!c) return { erro: 'sessao' }; if (c.bloq) return { erro: 'bloqueada' };
     if (e.fim - Date.now() < TOKEN - DIA) this.sql.exec('UPDATE entradas SET fim = ? WHERE h = ?', Date.now() + TOKEN, e.h);
+    if (Date.now() - c.entrou > 10 * MIN) this.sql.exec('UPDATE contas SET entrou = ? WHERE id = ?', Date.now(), c.id);
     c.entrada = e.h; return c;
   }
   async quem(tok, texto) { const c = await this.dono(tok); return c.erro ? c : { id: c.id, pode: ['ativa', 'demo'].includes(this.licenca(c, texto).modo) }; }
@@ -262,7 +264,7 @@ export class Diretorio extends DurableObject {
     const e = await this.confere(`${c.app}|${c.util}`, ip, c.sal, c.h, p.ph, 8, 60); if (e) return { erro: e };
     this.tira(c.id); return { ok: true, id: c.id };
   }
-  tira(id) { for (const t of ['entradas', 'acessos']) this.sql.exec(`DELETE FROM ${t} WHERE conta = ?`, id); this.sql.exec('DELETE FROM contas WHERE id = ?', id); }
+  tira(id, fica) { for (const t of fica ? ['entradas'] : ['entradas', 'acessos']) this.sql.exec(`DELETE FROM ${t} WHERE conta = ?`, id); this.sql.exec('DELETE FROM contas WHERE id = ?', id); }
 
   /* ---- GOD Mode ---- */
   async godDefinir(o) {
@@ -275,10 +277,11 @@ export class Diretorio extends DurableObject {
   async godEntrar(p, ip) {
     const g = JSON.parse(this.conf('god') || 'null'), util = String(p.util || '').trim().toLowerCase(); if (!HEX64.test(p.ph)) return { erro: 'dados' };
     const e = await this.confere('god', ip, g && g.sal, g && g.util === util ? g.h : null, p.ph, 5, 30); if (e) return { erro: e };
-    return { token: await this.abre('god', TOKEN_GOD), util, dura: TOKEN_GOD, cofre: g.cofre || null };
+    this.regista('', 'entrou'); return { token: await this.abre('god', TOKEN_GOD), util, dura: TOKEN_GOD, cofre: g.cofre || null };
   }
   async god(tok) { const e = await this.entrada(tok); return !!e && e.conta === 'god'; }
-  regista(id, que) { const a = Date.now(), u = this.um('SELECT em FROM acessos WHERE conta = ? AND que = ? ORDER BY em DESC LIMIT 1', id, que); if (!u || a - u.em > 10 * MIN) this.sql.exec('INSERT INTO acessos (conta, em, que) VALUES (?, ?, ?)', id, a, que); }
+  /* conta '' = ação sobre todas as contas. O registo guarda-se 24 meses. */
+  regista(id, que, util) { const a = Date.now(), u = this.um('SELECT em FROM acessos WHERE conta = ? AND que = ? ORDER BY em DESC LIMIT 1', id, que); if (!id || !u || a - u.em > 10 * MIN) this.sql.exec('INSERT INTO acessos (conta, em, que, util) VALUES (?, ?, ?, ?)', id, a, que, util || null); this.sql.exec('DELETE FROM acessos WHERE em < ?', a - 730 * DIA); }
   async godAbre(tok, id, que) { if (!await this.god(tok)) return { erro: 'sessao' }; if (!this.um('SELECT 1 x FROM contas WHERE id = ?', id)) return { erro: 'pedido' }; this.regista(id, que); return { ok: true }; }
   async godContas(tok) {
     if (!await this.god(tok)) return { erro: 'sessao' };
@@ -286,8 +289,8 @@ export class Diretorio extends DurableObject {
   }
   async godMuda(tok, que, p) {
     if (!await this.god(tok)) return { erro: 'sessao' };
-    if (que === 'acessos') return { acessos: this.sql.exec('SELECT a.em, a.que, c.app, c.util FROM acessos a JOIN contas c ON c.id = a.conta ORDER BY a.em DESC LIMIT 500').toArray() };
-    if (que === 'copia') return { contas: this.sql.exec('SELECT * FROM contas').toArray() };
+    if (que === 'acessos') return { acessos: this.sql.exec('SELECT a.em, a.que, c.app, COALESCE(c.util, a.util) util FROM acessos a LEFT JOIN contas c ON c.id = a.conta ORDER BY a.em DESC, a.n DESC LIMIT 500').toArray() };
+    if (que === 'copia') this.regista('', 'fez backup total'); if (que === 'copia') return { contas: this.sql.exec('SELECT * FROM contas').toArray() };
     if (que === 'repor') {
       const c = p.conta || {}; if (!ID.test(c.id) || !APPS.includes(c.app) || !/^[a-z0-9][a-z0-9._@-]{2,59}$/.test(c.util) || !/^[0-9a-f]{128}$/.test(c.h) || !/^[0-9a-f]{32}$/.test(c.sal)) return { erro: 'pedido' };
       const codigo = await codigoConta(c.app, c.id); if (this.um('SELECT 1 x FROM contas WHERE app = ? AND util = ? AND id <> ?', c.app, c.util, c.id)) return { erro: 'existe' };
@@ -298,7 +301,7 @@ export class Diretorio extends DurableObject {
     const c = ID.test(p.id) && this.um('SELECT * FROM contas WHERE id = ?', p.id); if (!c) return { erro: 'pedido' };
     if (que === 'password') { if (!HEX64.test(p.ph)) return { erro: 'pedido' }; await this.poePassword(c.id, p.ph); this.regista(c.id, 'mudou a password'); }
     else if (que === 'bloquear') { this.sql.exec('UPDATE contas SET bloq = ? WHERE id = ?', p.sim ? 1 : 0, c.id); this.regista(c.id, p.sim ? 'bloqueou' : 'desbloqueou'); }
-    else if (que === 'apagar') this.tira(c.id);
+    else if (que === 'apagar') { this.sql.exec('UPDATE acessos SET util = ? WHERE conta = ?', c.util, c.id); this.regista(c.id, 'apagou a conta', c.util); this.tira(c.id, true); }
     return { ok: true };
   }
 }
