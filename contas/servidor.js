@@ -216,7 +216,7 @@ export class Diretorio extends DurableObject {
     if (!this.valida(p) || !HEX64.test(p.equip) || typeof p.aviso !== 'string' || !/^[\w.-]{1,20}$/.test(p.aviso)) return { erro: 'pedido' };
     const id = acaso(16), sal = acaso(16), h = await this.mistura(sal, p.ph), codigo = await codigoConta(p.app, id), a = Date.now();
     /* daqui até ao INSERT não há esperas: dois pedidos ao mesmo tempo não criam duas contas */
-    if (this.um('SELECT 1 x FROM contas WHERE app = ? AND equip = ?', p.app, p.equip)) return { erro: 'equipamento' };
+    if (p.app !== 'GTR' && this.um('SELECT 1 x FROM contas WHERE app = ? AND equip = ?', p.app, p.equip)) return { erro: 'equipamento' };
     if (this.um('SELECT 1 x FROM contas WHERE app = ? AND util = ?', p.app, p.util)) return { erro: 'existe' };
     if (this.cheio('criar|' + ip, 5, DIA)) return { erro: 'tentativas' };
     this.conta('criar|' + ip, DIA);
