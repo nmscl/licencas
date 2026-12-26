@@ -1,10 +1,14 @@
 /* Contas das aplicações: utilizador e password, ativação com a chave do gerador, dados por conta e GOD Mode.
-   A password nunca chega aqui: chega um valor já derivado no equipamento, que volta a ser misturado com sal. */
+   A password nunca chega aqui em texto: chega um valor já derivado no equipamento, que volta a ser misturado com sal.
+   Nas aplicações de COPIA, e só depois de o cliente aceitar os termos que o dizem, chega também uma cópia fechada com
+   a chave pública do GOD Mode. Este servidor não a consegue abrir: a chave privada só se abre com a password do GOD Mode. */
 import { DurableObject } from 'cloudflare:workers';
 
 const PUBLICA = '8c61feb4660303739c8836aabf1ecd14dd8be989382a3f66098edec73a6d4862';
 const LISTA = 'https://raw.githubusercontent.com/nmscl/licencas/HEAD/estado.json';
 const APPS = ['GTR', 'CMT', 'FRM', 'ESC', 'EDC', 'PTV'];
+/* versão mínima dos termos, por aplicação, para guardar a cópia fechada da password. Sem entrada, nunca se guarda. */
+const COPIA = { GTR: 3, EDC: 2 };
 const ABC = '0123456789ABCDEFGHJKMNPQRSTVWXYZ', MIN = 60000, DIA = 86400000, EPOCA = Date.UTC(2020, 0, 1);
 const DEMO = 5 * DIA, TOKEN = 90 * DIA, TOKEN_GOD = 2 * 60 * MIN, PARTE = 500000, MAX_SECCAO = 12e6, MAX_CONTA = 40e6;
 const utf8 = s => new TextEncoder().encode(s), hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, '0')).join('');
@@ -84,6 +88,11 @@ async function poeSeccao(req, d, sec, forcar) {
 
 /* ficheiro fechado com a password do GOD Mode: só sai depois de entrar e só se abre no equipamento do Nuno */
 const godCofre = c => c && c.v === 1 && /^[0-9a-f]{16}$/.test(c.id) && /^[0-9a-f]{64}$/.test(c.pub) && [c.sal, c.iv, c.c].every(x => typeof x === 'string' && x.length <= 8000 && /^[A-Za-z0-9+/=]+$/.test(x)) ? { v: 1, id: c.id, pub: c.pub, sal: c.sal, iv: c.iv, c: c.c } : null;
+/* RSA-OAEP 3072 em base64 (384 bytes) e o número da chave pública usada */
+const copiaPw = c => c && c.v === 1 && /^[0-9a-f]{16}$/.test(c.id) && typeof c.c === 'string' && /^[A-Za-z0-9+/]{512}$/.test(c.c) ? { v: 1, id: c.id, c: c.c } : null;
+const guardada = t => { try { return JSON.parse(t); } catch (e) { return null; } };
+const versaoTermos = a => Math.max(0, ...[...String(a || '').matchAll(/(?:^|; )termos-(\d{1,6}) /g)].map(m => +m[1]));
+const podeCopia = c => !!COPIA[c.app] && versaoTermos(c.aviso) >= COPIA[c.app];
 export default {
   async fetch(req, env) {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -118,6 +127,7 @@ async function trata(req, env) {
     if (c[1] === 'estado') { const r = await D.estado(tok, await vaiLista(env)); if (!r.erro) r.seccoes = await dados(env, r.id).versoes(); return responde(r); }
     if (c[1] === 'ativar') { const texto = String(p.chave || '').slice(0, 5000); const k = await leNL(env, texto) || await leGT27(env, texto); return responde(k ? await D.ativar(tok, k, await vaiLista(env)) : { erro: 'chave', motivo: 'invalida' }); }
     if (c[1] === 'password') return responde(await D.mudaPassword(tok, p, ip));
+    if (c[1] === 'termos') return responde(await D.termos(tok, p, ip));
     if (c[1] === 'apagar') { const r = await D.apagar(tok, p, ip); if (!r.erro) await dados(env, r.id).apaga(); return responde(r); }
   }
   if (eGod) {
@@ -130,7 +140,7 @@ async function trata(req, env) {
     if (c[1] === 'sair') return responde(await D.sair(tok));
     if (c[1] === 'contas') return responde(await D.godContas(tok));
     if (c[1] === 'seccoes' && ID.test(p.id)) { const q = await D.godAbre(tok, p.id, 'viu'); return responde(q.erro ? q : { seccoes: await dados(env, p.id).versoes() }); }
-    if (['password', 'bloquear', 'repor', 'copia', 'acessos'].includes(c[1])) return responde(await D.godMuda(tok, c[1], p));
+    if (['password', 'ver-password', 'bloquear', 'repor', 'copia', 'acessos'].includes(c[1])) return responde(await D.godMuda(tok, c[1], p));
     if (c[1] === 'apagar' && ID.test(p.id)) { const r = await D.godMuda(tok, 'apagar', p); if (!r.erro) await dados(env, p.id).apaga(); return responde(r); }
   }
   return responde({ erro: 'pedido' }, 404);
@@ -165,6 +175,7 @@ export class Diretorio extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env); this.sql = ctx.storage.sql; const x = s => this.sql.exec(s);
     x('CREATE TABLE IF NOT EXISTS contas (id TEXT PRIMARY KEY, app TEXT, util TEXT, sal TEXT, h TEXT, codigo TEXT, equip TEXT, criada INTEGER, demo INTEGER, aviso TEXT, chave TEXT, serie TEXT, sessoes INTEGER, fim INTEGER, bloq INTEGER DEFAULT 0, entrou INTEGER) WITHOUT ROWID');
+    if (!this.um("SELECT 1 x FROM pragma_table_info('contas') WHERE name = 'copia'")) x('ALTER TABLE contas ADD COLUMN copia TEXT');
     x('CREATE UNIQUE INDEX IF NOT EXISTS u_util ON contas (app, util)');
     x('CREATE INDEX IF NOT EXISTS i_equip ON contas (app, equip)');
     x('CREATE UNIQUE INDEX IF NOT EXISTS u_serie ON contas (serie) WHERE serie IS NOT NULL');
@@ -210,7 +221,7 @@ export class Diretorio extends DurableObject {
     return new Set(this.lista ? this.lista.eliminadas : []);
   }
   valida(p) { p.util = String(p.util || '').trim().toLowerCase(); return APPS.includes(p.app) && /^[a-z0-9][a-z0-9._@-]{2,59}$/.test(p.util) && HEX64.test(p.ph); }
-  publico(c, texto) { return { id: c.id, app: c.app, util: c.util, codigo: c.codigo, criada: c.criada, licenca: this.licenca(c, texto) }; }
+  publico(c, texto) { return { id: c.id, app: c.app, util: c.util, codigo: c.codigo, criada: c.criada, licenca: this.licenca(c, texto), ...(COPIA[c.app] ? { termos: versaoTermos(c.aviso), copia: c.copia ? JSON.parse(c.copia).id : '' } : {}) }; }
 
   async criar(p, ip) {
     if (!this.valida(p) || !HEX64.test(p.equip) || typeof p.aviso !== 'string' || !/^[\w.-]{1,20}$/.test(p.aviso)) return { erro: 'pedido' };
@@ -221,6 +232,7 @@ export class Diretorio extends DurableObject {
     if (this.cheio('criar|' + ip, 5, DIA)) return { erro: 'tentativas' };
     this.conta('criar|' + ip, DIA);
     this.sql.exec('INSERT INTO contas (id, app, util, sal, h, codigo, equip, criada, demo, aviso, sessoes, fim, entrou) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)', id, p.app, p.util, sal, h, codigo, p.equip, a, a + DEMO, p.aviso + ' ' + new Date(a).toISOString(), a);
+    this.poeCopia(id, p.copia);
     return { token: await this.abre(id, TOKEN), conta: this.publico(this.um('SELECT * FROM contas WHERE id = ?', id)) };
   }
   async entrar(p, ip) {
@@ -256,9 +268,21 @@ export class Diretorio extends DurableObject {
   async mudaPassword(tok, p, ip) {
     const c = await this.dono(tok); if (c.erro) return c; if (!HEX64.test(p.ph) || !HEX64.test(p.nova)) return { erro: 'pedido' };
     const e = await this.confere(`${c.app}|${c.util}`, ip, c.sal, c.h, p.ph, 8, 60); if (e) return { erro: e };
-    await this.poePassword(c.id, p.nova, c.entrada); return { ok: true };
+    await this.poePassword(c.id, p.nova, c.entrada, p.copia); return { ok: true };
   }
-  async poePassword(id, ph, menos) { const sal = acaso(16), h = await this.mistura(sal, ph); this.sql.exec('UPDATE contas SET sal = ?, h = ? WHERE id = ?', sal, h, id); this.sql.exec('DELETE FROM entradas WHERE conta = ? AND h <> ?', id, menos || ''); }
+  /* guarda a cópia fechada, só se a conta já aceitou os termos que a permitem */
+  poeCopia(id, copia) { const c = this.um('SELECT app, aviso FROM contas WHERE id = ?', id), k = c && podeCopia(c) ? copiaPw(copia) : null; this.sql.exec('UPDATE contas SET copia = ? WHERE id = ?', k ? JSON.stringify(k) : null, id); }
+  /* o cliente aceita termos novos; com a password à mão, junta a cópia fechada dela */
+  async termos(tok, p, ip) {
+    const c = await this.dono(tok); if (c.erro) return c; const v = versaoTermos(p.aviso + ' '); if (!COPIA[c.app] || typeof p.aviso !== 'string' || !/^termos-\d{1,6}$/.test(p.aviso)) return { erro: 'pedido' };
+    if (p.copia !== undefined) { if (!HEX64.test(p.ph) || !copiaPw(p.copia)) return { erro: 'pedido' }; const e = await this.confere(`${c.app}|${c.util}`, ip, c.sal, c.h, p.ph, 8, 60); if (e) return { erro: e }; }
+    /* daqui para baixo não há esperas; se a password mudou entretanto, a cópia já não serve */
+    const n = this.um('SELECT * FROM contas WHERE id = ?', c.id); if (!n) return { erro: 'sessao' };
+    if (v > versaoTermos(n.aviso)) this.sql.exec('UPDATE contas SET aviso = ? WHERE id = ?', `${n.aviso ? n.aviso + '; ' : ''}${p.aviso} ${new Date().toISOString()}`, c.id);
+    if (p.copia !== undefined && n.h === c.h) this.poeCopia(c.id, p.copia);
+    return this.publico(this.um('SELECT * FROM contas WHERE id = ?', c.id));
+  }
+  async poePassword(id, ph, menos, copia) { const sal = acaso(16), h = await this.mistura(sal, ph); this.sql.exec('UPDATE contas SET sal = ?, h = ? WHERE id = ?', sal, h, id); this.poeCopia(id, copia); /* sem cópia nova, a antiga sai */ this.sql.exec('DELETE FROM entradas WHERE conta = ? AND h <> ?', id, menos || ''); }
   async apagar(tok, p, ip) {
     const c = await this.dono(tok); if (c.erro) return c; if (!HEX64.test(p.ph)) return { erro: 'pedido' };
     const e = await this.confere(`${c.app}|${c.util}`, ip, c.sal, c.h, p.ph, 8, 60); if (e) return { erro: e };
@@ -281,7 +305,7 @@ export class Diretorio extends DurableObject {
   }
   async god(tok) { const e = await this.entrada(tok); return !!e && e.conta === 'god'; }
   /* conta '' = ação sobre todas as contas. O registo guarda-se 24 meses. */
-  regista(id, que, util) { const a = Date.now(), u = this.um('SELECT em FROM acessos WHERE conta = ? AND que = ? ORDER BY em DESC LIMIT 1', id, que); if (!id || !u || a - u.em > 10 * MIN) this.sql.exec('INSERT INTO acessos (conta, em, que, util) VALUES (?, ?, ?, ?)', id, a, que, util || null); this.sql.exec('DELETE FROM acessos WHERE em < ?', a - 730 * DIA); }
+  regista(id, que, util, sempre) { const a = Date.now(), u = this.um('SELECT em FROM acessos WHERE conta = ? AND que = ? ORDER BY em DESC LIMIT 1', id, que); if (sempre || !id || !u || a - u.em > 10 * MIN) this.sql.exec('INSERT INTO acessos (conta, em, que, util) VALUES (?, ?, ?, ?)', id, a, que, util || null); this.sql.exec('DELETE FROM acessos WHERE em < ?', a - 730 * DIA); }
   async godAbre(tok, id, que) { if (!await this.god(tok)) return { erro: 'sessao' }; if (!this.um('SELECT 1 x FROM contas WHERE id = ?', id)) return { erro: 'pedido' }; this.regista(id, que); return { ok: true }; }
   async godContas(tok) {
     if (!await this.god(tok)) return { erro: 'sessao' };
@@ -295,11 +319,13 @@ export class Diretorio extends DurableObject {
       const c = p.conta || {}; if (!ID.test(c.id) || !APPS.includes(c.app) || !/^[a-z0-9][a-z0-9._@-]{2,59}$/.test(c.util) || !/^[0-9a-f]{128}$/.test(c.h) || !/^[0-9a-f]{32}$/.test(c.sal)) return { erro: 'pedido' };
       const codigo = await codigoConta(c.app, c.id); if (this.um('SELECT 1 x FROM contas WHERE app = ? AND util = ? AND id <> ?', c.app, c.util, c.id)) return { erro: 'existe' };
       if (c.serie && this.um('SELECT 1 x FROM contas WHERE serie = ? AND id <> ?', c.serie, c.id)) return { erro: 'chave' };
-      if (!this.um('SELECT 1 x FROM contas WHERE id = ?', c.id)) this.sql.exec('INSERT INTO contas (id, app, util, sal, h, codigo, equip, criada, demo, aviso, chave, serie, sessoes, fim, bloq, entrou) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', c.id, c.app, c.util, c.sal, c.h, codigo, String(c.equip || ''), +c.criada || 0, +c.demo || 0, String(c.aviso || ''), c.chave || null, c.serie || null, +c.sessoes || 0, +c.fim || 0, c.bloq ? 1 : 0, +c.entrou || 0);
+      if (!this.um('SELECT 1 x FROM contas WHERE id = ?', c.id)) this.sql.exec('INSERT INTO contas (id, app, util, sal, h, codigo, equip, criada, demo, aviso, chave, serie, sessoes, fim, bloq, entrou) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', c.id, c.app, c.util, c.sal, c.h, codigo, String(c.equip || ''), +c.criada || 0, +c.demo || 0, String(c.aviso || ''), c.chave || null, c.serie || null, +c.sessoes || 0, +c.fim || 0, c.bloq ? 1 : 0, +c.entrou || 0), this.poeCopia(c.id, guardada(c.copia));
       this.regista(c.id, 'repôs'); return { ok: true };
     }
     const c = ID.test(p.id) && this.um('SELECT * FROM contas WHERE id = ?', p.id); if (!c) return { erro: 'pedido' };
-    if (que === 'password') { if (!HEX64.test(p.ph)) return { erro: 'pedido' }; await this.poePassword(c.id, p.ph); this.regista(c.id, 'mudou a password'); }
+    if (que === 'password') { if (!HEX64.test(p.ph)) return { erro: 'pedido' }; await this.poePassword(c.id, p.ph, '', p.copia); this.regista(c.id, 'mudou a password'); }
+    /* cada consulta fica no registo, mesmo repetida */
+    else if (que === 'ver-password') { if (!c.copia) return { copia: null }; this.regista(c.id, 'viu a password', null, true); return { copia: JSON.parse(c.copia) }; }
     else if (que === 'bloquear') { this.sql.exec('UPDATE contas SET bloq = ? WHERE id = ?', p.sim ? 1 : 0, c.id); this.regista(c.id, p.sim ? 'bloqueou' : 'desbloqueou'); }
     else if (que === 'apagar') { this.sql.exec('UPDATE acessos SET util = ? WHERE conta = ?', c.util, c.id); this.regista(c.id, 'apagou a conta', c.util); this.tira(c.id, true); }
     return { ok: true };
